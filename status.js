@@ -3,7 +3,7 @@
 // First the copy from GitHub, then the watcher on the server, asked again every few seconds.
 const LIVE = "https://api.herrhebeler.de/status";
 const COPY = "https://raw.githubusercontent.com/mistercookie447/status/data/data.json";
-const EVERY = 5000;
+const EVERY = 3000;
 const DAYS = 90;
 const SHORT = 5 * 60000;                    // a day with less downtime than this is yellow, not red
 const ZONE = "Europe/Berlin";
@@ -167,7 +167,7 @@ const get = (url, time) => fetch(url, { cache: "no-store", signal: AbortSignal.t
 let misses = 0;
 async function ask() {
     try {
-        take(await get(LIVE, 8000));
+        take(await get(LIVE, 4000));
         misses = 0;
         unreachable = null;
     } catch {
@@ -175,7 +175,7 @@ async function ask() {
         if (navigator.onLine && ++misses >= 2) unreachable ??= Date.now();
     }
     draw();
-    setTimeout(ask, misses ? 2000 : EVERY);
+    setTimeout(ask, misses ? 500 : EVERY);
 }
 
 get(COPY, 10000).then(data => {
