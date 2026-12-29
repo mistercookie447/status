@@ -32,6 +32,7 @@ function el(tag, className, text) {
 const dayOf = new Intl.DateTimeFormat("en-CA", { timeZone: ZONE });                     // 2026-12-29
 const dayName = new Intl.DateTimeFormat("en-GB", { timeZone: ZONE, dateStyle: "full" });
 const shortDay = new Intl.DateTimeFormat("en-GB", { timeZone: ZONE, day: "numeric", month: "long" });
+const minute = new Intl.DateTimeFormat("en-GB", { timeZone: ZONE, timeStyle: "short" });
 const clock = new Intl.DateTimeFormat("en-GB", { timeZone: ZONE, timeStyle: "medium" });
 
 let services = [];
@@ -82,53 +83,64 @@ function take(data) {
 
 /* ---------- Showing ---------- */
 
-// The days with where they begin and end. Noon is never in the wrong day, not even when the clocks change.
-function lastDays() {
+// The bars always cover all the time there is, so they are full from the first hour on:
+// one is a minute at first, later an hour, and a day in the end.
+const MINUTE = 60000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
+const STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 180, 360, 720].map(minutes => minutes * MINUTE);
+const stepNow = () => STEPS.find(step => Date.now() - since <= DAYS * step) || DAY;
+
+// When a day begins, which is one or two hours before it does in UTC
+const midnight = day => [2, 1].map(hours => Date.parse(day + "T00:00:00Z") - hours * HOUR).find(at => dayOf.format(at) === day);
+
+function slots() {
+    const now = Date.now(), step = stepNow();
     const starts = [];
-    const noon = Date.now();
-    for (let i = DAYS - 1; i >= 0; i--) starts.push(dayOf.format(noon - i * 86400000));
-    return starts;
+    if (step === DAY) {
+        const first = dayOf.format(since);
+        for (let i = DAYS - 1; i >= 0; i--) {
+            const day = dayOf.format(now - i * DAY);
+            if (day >= first && starts.at(-1)?.day !== day) starts.push({ day, from: midnight(day) });
+        }
+    } else {
+        const shift = midnight(dayOf.format(now)) % step;               // so that they begin at round times here
+        for (let at = Math.floor((since - shift) / step) * step + shift; at < now; at += step) starts.push({ from: at });
+    }
+    return starts.slice(-DAYS).map((slot, i, all) => ({ from: slot.from, to: all[i + 1]?.from ?? (step === DAY ? now : slot.from + step) }));
 }
 
 function bars(list) {
     const row = el("div", "days");
-    const perDay = new Map();
-    for (const outage of list) {
-        // One over midnight counts for both days
-        for (let at = outage.from, stop = outage.to; at < stop;) {
-            const day = dayOf.format(at);
-            let next = at + Math.min(stop - at, 3600000);
-            if (dayOf.format(next - 1) !== day) { next = at; while (dayOf.format(next) === day) next += 1000; }
-            const known = perDay.get(day) || { time: 0, count: 0 };
-            known.time += next - at;
-            if (at === outage.from || dayOf.format(at - 1) !== day) known.count++;
-            perDay.set(day, known);
-            at = next;
-        }
-    }
-    const firstDay = since && dayOf.format(since);
-    lastDays().forEach((day, i) => {
+    const step = stepNow(), today = dayOf.format(Date.now());
+    slots().forEach((slot, i, all) => {
         const bar = el("b");
-        const known = perDay.get(day);
-        const name = shortDay.format(new Date(day + "T12:00:00Z"));
-        if (!known && (!firstDay || day < firstDay)) { bar.dataset.level = "none"; bar.dataset.text = name + "\nNot watched yet"; }
-        else if (!known) bar.dataset.text = name + "\nNo outage";
-        else {
-            bar.dataset.level = known.time < SHORT ? "short" : "down";
-            bar.dataset.text = `${name}\n${known.count === 1 ? "1 outage" : known.count + " outages"}, ${long(known.time)}`;
-        }
+        const hit = list.filter(outage => outage.from < slot.to && outage.to > slot.from);
+        const time = hit.reduce((sum, outage) => sum + Math.min(outage.to, slot.to) - Math.max(outage.from, slot.from), 0);
+        if (hit.length) bar.dataset.level = time < Math.min(SHORT, step / 4) ? "short" : "down";
+        const isToday = dayOf.format(slot.from) === today;
+        const name = step === DAY ? shortDay.format(slot.from) : (isToday ? "" : shortDay.format(slot.from) + ", ") + minute.format(slot.from) + (step === MINUTE ? "" : " to " + minute.format(slot.to));
+        bar.dataset.text = name + "\n" + (hit.length ? "Down for " + long(time) + (hit.length > 1 ? ", " + hit.length + " times" : "") : "No outage");
+        if (i < all.length / 4) bar.dataset.side = "left";
+        if (i >= all.length * .75) bar.dataset.side = "right";
         bar.style.setProperty("--i", i);
         row.append(bar);
     });
     return row;
 }
 
+const beginning = () => {
+    const step = stepNow();
+    if (step === DAY) return Math.min(DAYS, Math.floor((Date.now() - since) / DAY)) + " days ago";
+    return dayOf.format(since) === dayOf.format(Date.now()) ? minute.format(since) : shortDay.format(since);
+};
+
+// Percent say nothing on the first day: five minutes of an hour look like a catastrophe
 function share(list) {
-    if (!since) return "";
-    const start = Math.max(since, Date.now() - DAYS * 86400000);
+    const start = Math.max(since, Date.now() - DAYS * DAY);
     const down = list.reduce((sum, outage) => sum + Math.max(0, outage.to - Math.max(start, outage.from)), 0);
-    const up = 100 * (1 - down / Math.max(1, Date.now() - start));
-    return (Math.floor(up * 1000) / 1000).toFixed(up === 100 ? 0 : 3) + " % uptime";       // never rounded up to 100
+    if (!down) return Date.now() - start < DAY ? "Never down" : "100 % uptime";
+    if (Date.now() - start < DAY) return long(down) + " down";
+    const up = 100 * (1 - down / (Date.now() - start));
+    return (Math.floor(up * 1000) / 1000).toFixed(3) + " % uptime";       // never rounded up to 100
 }
 
 let misses = 0;                             // how often in a row the server hasn't answered
@@ -159,12 +171,12 @@ function draw() {
     }
     const list = all.sort((a, b) => b.from.localeCompare(a.from));
     const unsure = state === "loading";
-    const key = JSON.stringify([unsure, services, list, since, Boolean(unreachable), dayOf.format(Date.now()), list.some(outage => !outage.to) && Math.floor(Date.now() / 1000)]);
+    const key = JSON.stringify([unsure, services, list, since, Boolean(unreachable), since && Math.floor(Date.now() / Math.min(stepNow(), HOUR)), list.some(outage => !outage.to) && Math.floor(Date.now() / 1000)]);
     if (key === drawn) return;
     $("services").classList.toggle("fresh", !drawn);
     drawn = key;
 
-    $("services").replaceChildren(...(services.length ? GROUPS : []).map(group => {
+    $("services").replaceChildren(...(services.length && since ? GROUPS : []).map(group => {
         const mine = events(list.filter(outage => outage.service === "everything" || groupOf(outage.service) === group), 2000);
         const downParts = down.filter(service => groupOf(service.id) === group).map(service => nameOf(service.id));
         const isDown = unreachable || downParts.length;
@@ -174,9 +186,10 @@ function draw() {
         mark.append(unsure ? "?" : icon(isDown ? CROSS : TICK));
         top.append(el("strong", "", group.name), mark);
         const range = el("div", "range");
-        range.append(el("span", "", DAYS + " days ago"), el("i"), el("span", "", share(mine)), el("i"), el("span", "", "Today"));
         const isPart = !unreachable && downParts.length && (downParts.length > 1 || downParts[0] !== group.name);
-        box.append(top, bars(mine), range, el("p", "", unsure ? "…" : isPart ? "Down: " + [...new Set(downParts)].join(", ") : isDown ? "Down" : "Normal"));
+        const text = !unsure && isPart ? [...new Set(downParts)].join(", ") + (downParts.length > 1 ? " are down" : " is down") : !unsure && isDown ? "Down" : share(mine);
+        range.append(el("span", "", beginning()), el("i"), el("span", "says", text), el("i"), el("span", "", stepNow() === DAY ? "Today" : "Now"));
+        box.append(top, bars(mine), range);
         return box;
     }));
 
