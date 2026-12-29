@@ -32,6 +32,7 @@ svg:not(.back svg) { fill: none; stroke: currentColor; stroke-width: 3; }
 .mark { display: grid; flex: none; place-items: center; width: 1.45rem; height: 1.45rem; background: var(--up); color: var(--bg); }
 .mark svg { width: .95rem; height: .95rem; stroke-width: 4; }
 .is-down .mark { background: var(--down); }
+.is-unsure .mark { background: var(--none); color: var(--muted); font-weight: 700; }
 .range { display: flex; align-items: center; gap: .9rem; margin: .5rem 0 .55rem; color: var(--muted); font-size: .88rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .range i { flex: 1; height: 1px; background: var(--border); }
 .service p { margin: 0; color: var(--muted); font-size: .88rem; }

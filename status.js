@@ -24,6 +24,7 @@ const clock = new Intl.DateTimeFormat("en-GB", { timeZone: ZONE, timeStyle: "med
 let services = [];
 let outages = new Map();                    // by id, from both sources
 let since = null;
+let answered = false;                       // the copy from GitHub is old, only the server itself can say that all is well
 let unreachable = null;                     // since when the server doesn't answer this browser
 
 function long(time) {
@@ -103,13 +104,15 @@ function share(list) {
     return (Math.floor(up * 1000) / 1000).toFixed(up === 100 ? 0 : 3) + " % uptime";       // never rounded up to 100
 }
 
+let misses = 0;                             // how often in a row the server hasn't answered
 let drawn = "";
 function draw() {
     const down = services.filter(service => !service.up);
     const now = $("now");
     let state = "up", text = "All Systems Operational";
     if (unreachable) { state = "down"; text = "Everything is down"; }
-    else if (!services.length) { state = "loading"; text = "Looking…"; }
+    else if (misses) { state = "loading"; text = "No answer, asking again…"; }
+    else if (!answered) { state = "loading"; text = "Asking the server…"; }
     else if (down.length === 1) { state = "down"; text = down[0].name + (/^(Login and|Leader|Mine|Games|Feedback|Events|GitHub)/.test(down[0].name) ? " are down" : " is down"); }
     else if (down.length) { state = "down"; text = down.length + " things are down"; }
     if (now.lastElementChild.textContent !== text) {
@@ -124,7 +127,8 @@ function draw() {
         all.push({ id: "now", service: "everything", from: new Date(unreachable).toISOString(), to: null });
     }
     const list = all.sort((a, b) => b.from.localeCompare(a.from));
-    const key = JSON.stringify([services, list, since, Boolean(unreachable), dayOf.format(Date.now()), list.some(outage => !outage.to) && Math.floor(Date.now() / 1000)]);
+    const unsure = state === "loading";
+    const key = JSON.stringify([unsure, services, list, since, Boolean(unreachable), dayOf.format(Date.now()), list.some(outage => !outage.to) && Math.floor(Date.now() / 1000)]);
     if (key === drawn) return;
     $("services").classList.toggle("fresh", !drawn);
     drawn = key;
@@ -132,14 +136,14 @@ function draw() {
     $("services").replaceChildren(...services.map(service => {
         const mine = list.filter(isOver(service.id));
         const isDown = unreachable || !service.up;
-        const box = el("div", "service" + (isDown ? " is-down" : ""));
+        const box = el("div", "service" + (unsure ? " is-unsure" : isDown ? " is-down" : ""));
         const top = el("div", "top");
         const mark = el("span", "mark");
-        mark.append(icon(isDown ? CROSS : TICK));
+        mark.append(unsure ? "?" : icon(isDown ? CROSS : TICK));
         top.append(el("strong", "", service.name), mark);
         const range = el("div", "range");
         range.append(el("span", "", DAYS + " days ago"), el("i"), el("span", "", share(mine)), el("i"), el("span", "", "Today"));
-        box.append(top, bars(mine), range, el("p", "", isDown ? "Down" : "Normal"));
+        box.append(top, bars(mine), range, el("p", "", unsure ? "…" : isDown ? "Down" : "Normal"));
         return box;
     }));
 
@@ -164,11 +168,11 @@ function draw() {
 
 const get = (url, time) => fetch(url, { cache: "no-store", signal: AbortSignal.timeout(time) }).then(answer => answer.ok ? answer.json() : Promise.reject(new Error(answer.status)));
 
-let misses = 0;
 async function ask() {
     try {
-        take(await get(LIVE, 4000));
+        take(await get(LIVE, 3000));
         misses = 0;
+        answered = true;
         unreachable = null;
     } catch {
         // One miss can be anything. And when this device is offline, it's not the server's fault.
