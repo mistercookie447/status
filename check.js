@@ -38,7 +38,8 @@ async function look() {
 
   if (!status) {
     // Seen only from here. The watcher knows it more exactly, if it lives.
-    if (!open) data.outages.push({ id: crypto.randomUUID(), service: 'everything', from: at, to: null, outside: true });
+    // Before the watcher has ever answered, there's nothing that could be down.
+    if (!open && data.since) data.outages.push({ id: crypto.randomUUID(), service: 'everything', from: at, to: null, outside: true });
   } else {
     if (open) open.to = at;
     const known = new Map(data.outages.map(outage => [outage.id, outage]));
