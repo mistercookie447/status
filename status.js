@@ -8,6 +8,19 @@ const DAYS = 90;
 const SHORT = 5 * 60000;                    // a day with less downtime than this is yellow, not red
 const ZONE = "Europe/Berlin";
 
+// What gets its own box. The watcher looks at more than that, the rest is in the last one.
+const GROUPS = [
+    { name: "Website", parts: ["website", "internet"] },
+    { name: "Login", parts: ["accounts"] },
+    { name: "Wikihebeler", parts: ["wiki"] },
+    { name: "Kauderwelsch", parts: ["kauderwelsch"] },
+    { name: "Leaderboards", parts: ["stats", "minecraft"] },
+    { name: "Everything else", parts: [] }
+];
+const NAMES = { internet: "Website", accounts: "Login", minecraft: "Minecraft leaderboards", feedback: "Feedback Hub", changelog: "Changelog" };
+const groupOf = id => GROUPS.find(group => group.parts.includes(id)) || GROUPS.at(-1);
+const TOGETHER = 60000;                     // outages this close to each other are one event
+
 const $ = id => document.getElementById(id);
 function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -34,7 +47,6 @@ function long(time) {
     return parts.slice(first, first + 2).filter(([count]) => count).map(([count, unit]) => `${count} ${unit}`).join(" ");
 }
 
-const isOver = service => outage => outage.service === service || outage.service === "everything";
 const end = outage => outage.to ? Date.parse(outage.to) : Date.now();
 const TICK = "M4 12.5l5.5 5.5L20 6.5", CROSS = "M5 5l14 14M19 5L5 19";
 function icon(path) {
@@ -45,7 +57,22 @@ function icon(path) {
     svg.firstChild.setAttribute("d", path);
     return svg;
 }
-const nameOf = id => id === "everything" ? "Everything" : services.find(service => service.id === id)?.name || id;
+const nameOf = id => id === "everything" ? "Everything" : NAMES[id] || services.find(service => service.id === id)?.name || id;
+
+// Outages that overlap or follow each other closely become one: { from, to, names }, newest first
+function events(list, distance) {
+    const found = [];
+    for (const outage of [...list].sort((a, b) => a.from.localeCompare(b.from))) {
+        const from = Date.parse(outage.from);
+        const last = found.at(-1);
+        if (last && from - last.to <= distance) {
+            last.to = Math.max(last.to, end(outage));
+            last.open ||= !outage.to;
+            last.ids.add(outage.service);
+        } else found.push({ from, to: end(outage), open: !outage.to, ids: new Set([outage.service]) });
+    }
+    return found.reverse();
+}
 
 function take(data) {
     if (data.services) services = data.services;
@@ -67,14 +94,14 @@ function bars(list) {
     const row = el("div", "days");
     const perDay = new Map();
     for (const outage of list) {
-        // An outage over midnight counts for both days
-        for (let at = Date.parse(outage.from), stop = end(outage); at < stop;) {
+        // One over midnight counts for both days
+        for (let at = outage.from, stop = outage.to; at < stop;) {
             const day = dayOf.format(at);
             let next = at + Math.min(stop - at, 3600000);
             if (dayOf.format(next - 1) !== day) { next = at; while (dayOf.format(next) === day) next += 1000; }
-            const known = perDay.get(day) || { time: 0, ids: new Set() };
+            const known = perDay.get(day) || { time: 0, count: 0 };
             known.time += next - at;
-            known.ids.add(outage.id);
+            if (at === outage.from || dayOf.format(at - 1) !== day) known.count++;
             perDay.set(day, known);
             at = next;
         }
@@ -88,7 +115,7 @@ function bars(list) {
         else if (!known) bar.dataset.text = name + "\nNo outage";
         else {
             bar.dataset.level = known.time < SHORT ? "short" : "down";
-            bar.dataset.text = `${name}\n${known.ids.size === 1 ? "1 outage" : known.ids.size + " outages"}, ${long(known.time)}`;
+            bar.dataset.text = `${name}\n${known.count === 1 ? "1 outage" : known.count + " outages"}, ${long(known.time)}`;
         }
         bar.style.setProperty("--i", i);
         row.append(bar);
@@ -99,7 +126,7 @@ function bars(list) {
 function share(list) {
     if (!since) return "";
     const start = Math.max(since, Date.now() - DAYS * 86400000);
-    const down = list.reduce((sum, outage) => sum + Math.max(0, end(outage) - Math.max(start, Date.parse(outage.from))), 0);
+    const down = list.reduce((sum, outage) => sum + Math.max(0, outage.to - Math.max(start, outage.from)), 0);
     const up = 100 * (1 - down / Math.max(1, Date.now() - start));
     return (Math.floor(up * 1000) / 1000).toFixed(up === 100 ? 0 : 3) + " % uptime";       // never rounded up to 100
 }
@@ -113,8 +140,12 @@ function draw() {
     if (unreachable) { state = "down"; text = "Everything is down"; }
     else if (misses) { state = "loading"; text = "No answer, asking again…"; }
     else if (!answered) { state = "loading"; text = "Asking the server…"; }
-    else if (down.length === 1) { state = "down"; text = down[0].name + (/^(Login and|Leader|Mine|Games|Feedback|Events|GitHub)/.test(down[0].name) ? " are down" : " is down"); }
-    else if (down.length) { state = "down"; text = down.length + " things are down"; }
+    else if (down.length) {
+        // One thing by its own name, more of them by their boxes
+        const names = [...new Set(down.map(service => down.length === 1 ? nameOf(service.id) : groupOf(service.id).name))];
+        state = "down";
+        text = names.length > 2 ? names.length + " things are down" : names.join(" and ") + (names.length > 1 || /^(Leader|Mine|Games|Events)/.test(names[0]) ? " are down" : " is down");
+    }
     if (now.lastElementChild.textContent !== text) {
         now.dataset.state = state;
         now.replaceChildren(...(state === "loading" ? [] : [icon(state === "up" ? TICK : CROSS)]), el("strong", "", text));
@@ -133,31 +164,34 @@ function draw() {
     $("services").classList.toggle("fresh", !drawn);
     drawn = key;
 
-    $("services").replaceChildren(...services.map(service => {
-        const mine = list.filter(isOver(service.id));
-        const isDown = unreachable || !service.up;
+    $("services").replaceChildren(...(services.length ? GROUPS : []).map(group => {
+        const mine = events(list.filter(outage => outage.service === "everything" || groupOf(outage.service) === group), 2000);
+        const downParts = down.filter(service => groupOf(service.id) === group).map(service => nameOf(service.id));
+        const isDown = unreachable || downParts.length;
         const box = el("div", "service" + (unsure ? " is-unsure" : isDown ? " is-down" : ""));
         const top = el("div", "top");
         const mark = el("span", "mark");
         mark.append(unsure ? "?" : icon(isDown ? CROSS : TICK));
-        top.append(el("strong", "", service.name), mark);
+        top.append(el("strong", "", group.name), mark);
         const range = el("div", "range");
         range.append(el("span", "", DAYS + " days ago"), el("i"), el("span", "", share(mine)), el("i"), el("span", "", "Today"));
-        box.append(top, bars(mine), range, el("p", "", unsure ? "…" : isDown ? "Down" : "Normal"));
+        const isPart = !unreachable && downParts.length && (downParts.length > 1 || downParts[0] !== group.name);
+        box.append(top, bars(mine), range, el("p", "", unsure ? "…" : isPart ? "Down: " + [...new Set(downParts)].join(", ") : isDown ? "Down" : "Normal"));
         return box;
     }));
 
     $("outages-title").hidden = !services.length;
-    const recent = list.filter(outage => Date.now() - end(outage) < DAYS * 86400000);
-    const byDay = Map.groupBy(recent, outage => dayOf.format(new Date(outage.from)));
+    const recent = events(list, TOGETHER).filter(event => Date.now() - event.to < DAYS * 86400000);
+    const byDay = Map.groupBy(recent, event => dayOf.format(event.from));
     $("outages").replaceChildren(...(recent.length || !services.length ? [...byDay].map(([, items]) => {
         const day = el("div", "day");
-        day.append(el("h3", "", dayName.format(new Date(items[0].from))));
-        for (const outage of items) {
-            const line = el("div", "outage" + (outage.to ? "" : " is-open"));
-            const time = el("time", "", clock.format(new Date(outage.from)) + (outage.to ? " to " + clock.format(new Date(outage.to)) : ""));
-            time.dateTime = outage.from;
-            line.append(time, el("span", "", nameOf(outage.service)), el("span", "", outage.to ? long(end(outage) - Date.parse(outage.from)) : "for " + long(Date.now() - Date.parse(outage.from))));
+        day.append(el("h3", "", dayName.format(items[0].from)));
+        for (const event of items) {
+            const line = el("div", "outage" + (event.open ? " is-open" : ""));
+            const time = el("time", "", clock.format(event.from) + (event.open ? "" : " to " + clock.format(event.to)));
+            time.dateTime = new Date(event.from).toISOString();
+            const names = event.ids.has("everything") ? ["Everything"] : [...new Set([...event.ids].map(nameOf))];
+            line.append(time, el("span", "", names.join(", ")), el("span", "", (event.open ? "for " : "") + long(event.to - event.from)));
             day.append(line);
         }
         return day;
